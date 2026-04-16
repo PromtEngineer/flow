@@ -36,17 +36,26 @@ export function getSupportedRecorderMimeType(
 }
 
 export function getRecorderOptions(
-  { suffix, hasAudio = true }: { suffix?: string; hasAudio?: boolean } = {},
+  {
+    suffix,
+    hasAudio = true,
+    resolution
+  }: { suffix?: string; hasAudio?: boolean; resolution?: { width: number; height: number } } = {},
   mediaRecorderCtor: MediaRecorderCtorLike | undefined = globalThis.MediaRecorder
 ): MediaRecorderOptions {
   const mimeType = getSupportedRecorderMimeType(mediaRecorderCtor);
   const options: MediaRecorderOptions = mimeType ? { mimeType } : {};
 
+  const pixelMultiplier =
+    resolution && resolution.width > 0 && resolution.height > 0
+      ? Math.min(Math.max(1, (resolution.width * resolution.height) / (1920 * 1080)), 4)
+      : 1;
+
   if (suffix === 'camera') {
-    options.videoBitsPerSecond = 10000000;
+    options.videoBitsPerSecond = Math.round(10_000_000 * pixelMultiplier);
     if (hasAudio) options.audioBitsPerSecond = 192000;
   } else if (suffix === 'screen') {
-    options.videoBitsPerSecond = 30000000;
+    options.videoBitsPerSecond = Math.round(30_000_000 * pixelMultiplier);
     if (hasAudio) options.audioBitsPerSecond = 192000;
   }
 

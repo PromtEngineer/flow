@@ -137,6 +137,7 @@
           >
             <option value="fast">Fast</option>
             <option value="quality" selected>Quality</option>
+            <option value="4k">4K</option>
           </select>
         </label>
         <button
@@ -147,6 +148,7 @@
           Record
         </button>
         <span id="timer" class="hidden text-sm text-neutral-500 font-mono tabular-nums">00:00</span>
+        <span id="recordingZoomBadge" class="hidden text-xs text-amber-400 font-mono">1.00x</span>
         <button
           id="editorRenderBtn"
           class="hidden px-4 py-1.5 bg-white text-neutral-950 hover:bg-neutral-200 rounded-lg text-sm font-medium transition-colors min-w-[80px] text-center"
@@ -265,6 +267,51 @@
           class="flex-1 bg-black overflow-hidden relative flex items-center justify-center rounded-xl border border-neutral-800 min-h-0"
         >
           <canvas id="compositeCanvas" class="w-full h-full object-contain"></canvas>
+          <div
+            id="recordingZoomControls"
+            class="hidden absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-neutral-900/90 rounded-lg px-3 py-1.5 backdrop-blur-sm z-10"
+          >
+            <button
+              id="zoomInBtn"
+              class="px-2.5 py-1 text-xs bg-amber-600 hover:bg-amber-500 rounded text-white font-medium transition-colors"
+            >
+              Zoom In
+            </button>
+            <select
+              id="zoomLevelSelect"
+              class="bg-neutral-800 border border-neutral-700 rounded px-1.5 py-1 text-xs text-neutral-100 focus:outline-none"
+            >
+              <option value="1.5">1.5x</option>
+              <option value="2" selected>2x</option>
+              <option value="2.5">2.5x</option>
+              <option value="3">3x</option>
+            </select>
+            <button
+              id="zoomResetBtn"
+              class="px-2.5 py-1 text-xs bg-neutral-700 hover:bg-neutral-600 rounded text-neutral-200 font-medium transition-colors"
+            >
+              Reset (R)
+            </button>
+            <button
+              id="highlightToggleBtn"
+              class="px-2.5 py-1 text-xs bg-neutral-700 hover:bg-neutral-600 rounded text-neutral-200 font-medium transition-colors"
+            >
+              Highlight (H)
+            </button>
+            <select
+              id="highlightShapeSelect"
+              class="hidden bg-neutral-800 border border-neutral-700 rounded px-1.5 py-1 text-xs text-neutral-100 focus:outline-none"
+            >
+              <option value="rectangle" selected>Rectangle</option>
+              <option value="circle">Ellipse</option>
+            </select>
+            <button
+              id="highlightClearBtn"
+              class="hidden px-2 py-1 text-xs bg-neutral-700 hover:bg-neutral-600 rounded text-neutral-200 font-medium transition-colors"
+            >
+              Clear
+            </button>
+          </div>
           <div
             id="noPreview"
             class="absolute inset-0 flex items-center justify-center text-neutral-600"

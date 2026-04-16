@@ -93,6 +93,17 @@ const FAST_RENDER_CONFIG: RenderVideoConfig = {
   audioBitrate: '128k'
 };
 
+const FOUR_K_RENDER_CONFIG: RenderVideoConfig = {
+  maxWidth: 3840,
+  maxHeight: 2160,
+  minWidth: 1920,
+  minHeight: 1080,
+  crf: '10',
+  preset: 'slow',
+  pixelFormat: 'yuv420p',
+  audioBitrate: '192k'
+};
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -104,7 +115,9 @@ function roundDownToEven(value: number): number {
 }
 
 function getRenderVideoConfig(exportVideoPreset: ExportVideoPreset): RenderVideoConfig {
-  return exportVideoPreset === 'fast' ? FAST_RENDER_CONFIG : QUALITY_RENDER_CONFIG;
+  if (exportVideoPreset === 'fast') return FAST_RENDER_CONFIG;
+  if (exportVideoPreset === '4k') return FOUR_K_RENDER_CONFIG;
+  return QUALITY_RENDER_CONFIG;
 }
 
 export function deriveRenderCanvasSize(

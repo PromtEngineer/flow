@@ -10,6 +10,7 @@ export const EXPORT_AUDIO_PRESET_OFF = 'off';
 export const EXPORT_AUDIO_PRESET_COMPRESSED = 'compressed';
 export const EXPORT_VIDEO_PRESET_FAST = 'fast';
 export const EXPORT_VIDEO_PRESET_QUALITY = 'quality';
+export const EXPORT_VIDEO_PRESET_4K = '4k';
 
 export type ScreenFitMode = 'fill' | 'fit';
 export type ExportAudioPreset =
@@ -17,7 +18,8 @@ export type ExportAudioPreset =
   | typeof EXPORT_AUDIO_PRESET_COMPRESSED;
 export type ExportVideoPreset =
   | typeof EXPORT_VIDEO_PRESET_FAST
-  | typeof EXPORT_VIDEO_PRESET_QUALITY;
+  | typeof EXPORT_VIDEO_PRESET_QUALITY
+  | typeof EXPORT_VIDEO_PRESET_4K;
 
 export interface Section {
   id: string;
@@ -44,6 +46,13 @@ export interface Keyframe {
   backgroundPanY: number;
   sectionId: string | null;
   autoSection: boolean;
+}
+
+export interface RecordingZoomEvent {
+  timestamp: number;
+  backgroundZoom: number;
+  backgroundPanX: number;
+  backgroundPanY: number;
 }
 
 export interface ProjectSettings {
@@ -256,9 +265,9 @@ export function normalizeExportAudioPreset(value: unknown): ExportAudioPreset {
 }
 
 export function normalizeExportVideoPreset(value: unknown): ExportVideoPreset {
-  return value === EXPORT_VIDEO_PRESET_FAST
-    ? EXPORT_VIDEO_PRESET_FAST
-    : EXPORT_VIDEO_PRESET_QUALITY;
+  if (value === EXPORT_VIDEO_PRESET_FAST) return EXPORT_VIDEO_PRESET_FAST;
+  if (value === EXPORT_VIDEO_PRESET_4K) return EXPORT_VIDEO_PRESET_4K;
+  return EXPORT_VIDEO_PRESET_QUALITY;
 }
 
 export function normalizeCameraSyncOffsetMs(value: unknown): number {

@@ -44,6 +44,31 @@ describe('recorder-utils', () => {
     });
   });
 
+  test('scales screen bitrate proportionally for 4K resolution', () => {
+    const opts = getRecorderOptions(
+      { suffix: 'screen', hasAudio: true, resolution: { width: 3840, height: 2160 } },
+      undefined
+    );
+    expect(opts.videoBitsPerSecond).toBe(120000000);
+    expect(opts.audioBitsPerSecond).toBe(192000);
+  });
+
+  test('scales camera bitrate proportionally for 4K resolution', () => {
+    const opts = getRecorderOptions(
+      { suffix: 'camera', hasAudio: false, resolution: { width: 3840, height: 2160 } },
+      undefined
+    );
+    expect(opts.videoBitsPerSecond).toBe(40000000);
+  });
+
+  test('does not reduce bitrate below base for sub-1080p resolution', () => {
+    const opts = getRecorderOptions(
+      { suffix: 'screen', hasAudio: true, resolution: { width: 1280, height: 720 } },
+      undefined
+    );
+    expect(opts.videoBitsPerSecond).toBe(30000000);
+  });
+
   test('flushes recorder data on a steady interval during capture', () => {
     expect(RECORDER_TIMESLICE_MS).toBe(1000);
     expect(getRecorderTimesliceMs()).toBe(1000);

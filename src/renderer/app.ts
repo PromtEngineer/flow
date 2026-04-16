@@ -41,6 +41,12 @@ import {
 } from './features/recording/recorder-utils';
 import { drawMirroredImage, getCenteredSquareCropRect } from './features/camera/camera-render';
 import { cleanupAllMedia } from './features/media-cleanup';
+import {
+  createRecordingZoomEvent,
+  collapseZoomEvents,
+  remapZoomEventsToTimelineTime,
+  zoomEventsToKeyframes
+} from './features/recording/recording-zoom';
 
 const projectHomeView = document.getElementById('projectHomeView');
 const workspaceHeader = document.getElementById('workspaceHeader');
@@ -281,6 +287,19 @@ if (typeof window.electronAPI.onProxyProgress === 'function') {
 let scribeAudioOffset = 0; // seconds between recording start and first audio sent to Scribe
 let workletRegistered = null; // tracks which AudioContext has the worklet registered
 
+// Recording zoom/highlight state
+let recordingZoom = 1;
+let recordingPanX = 0;
+let recordingPanY = 0;
+let recordingZoomEvents = [];
+let recordingHighlightActive = false;
+let recordingHighlightRect = null; // { x1, y1, x2, y2 } in canvas coords
+let recordingHighlightDrag = null; // { startX, startY, currentX, currentY } while dragging
+let recordingHighlightShape = 'rectangle'; // 'rectangle' or 'circle'
+let recordingHighlightX = 960; // cursor X for crosshair and zoom-in-at-cursor
+let recordingHighlightY = 540; // cursor Y for crosshair and zoom-in-at-cursor
+let recordingStartMs = 0;
+
 const CANVAS_W = 1920;
 const CANVAS_H = 1080;
 const PIP_FRACTION = 0.22;
@@ -295,6 +314,7 @@ const EXPORT_AUDIO_PRESET_OFF = 'off';
 const EXPORT_AUDIO_PRESET_COMPRESSED = 'compressed';
 const EXPORT_VIDEO_PRESET_FAST = 'fast';
 const EXPORT_VIDEO_PRESET_QUALITY = 'quality';
+const EXPORT_VIDEO_PRESET_4K = '4k';
 
 function snapToNearestCorner(cursorX, cursorY) {
   const midX = CANVAS_W / 2;
@@ -328,9 +348,9 @@ function normalizeExportAudioPreset(value) {
 }
 
 function normalizeExportVideoPreset(value) {
-  return value === EXPORT_VIDEO_PRESET_FAST
-    ? EXPORT_VIDEO_PRESET_FAST
-    : EXPORT_VIDEO_PRESET_QUALITY;
+  if (value === EXPORT_VIDEO_PRESET_FAST) return EXPORT_VIDEO_PRESET_FAST;
+  if (value === EXPORT_VIDEO_PRESET_4K) return EXPORT_VIDEO_PRESET_4K;
+  return EXPORT_VIDEO_PRESET_QUALITY;
 }
 
 function getZoomCropBounds(zoom) {
@@ -1870,8 +1890,8 @@ async function updateCameraStream() {
   cameraStream = await navigator.mediaDevices.getUserMedia({
     video: {
       deviceId: { exact: deviceId },
-      width: { ideal: 1920, max: 1920 },
-      height: { ideal: 1080, max: 1080 },
+      width: { ideal: 1920 },
+      height: { ideal: 1080 },
       frameRate: { ideal: 30, max: 30 },
       aspectRatio: { ideal: 16 / 9 }
     },
@@ -1926,18 +1946,38 @@ function drawComposite(now = performance.now()) {
   const hasCamera = cameraStream && cameraVideo.videoWidth;
 
   const drawScreen = screenFitSelect.value === 'fill' ? drawFill : drawFit;
+  const useRecordingZoom = recording && recordingZoom > 1.0001;
 
   if (hasScreen && hasCamera) {
-    drawScreen(ctx, screenVideo, 0, 0, CANVAS_W, CANVAS_H);
+    if (useRecordingZoom) {
+      drawEditorScreenWithZoom(ctx, screenVideo, screenFitSelect.value, recordingZoom, recordingPanX, recordingPanY);
+    } else {
+      drawScreen(ctx, screenVideo, 0, 0, CANVAS_W, CANVAS_H);
+    }
     const pipW = PIP_SIZE;
     const pipH = pipW;
     const pipX = CANVAS_W - pipW - PIP_MARGIN;
     const pipY = CANVAS_H - pipH - PIP_MARGIN;
     drawPip(ctx, cameraVideo, pipX, pipY, pipW, pipH);
   } else if (hasScreen) {
-    drawScreen(ctx, screenVideo, 0, 0, CANVAS_W, CANVAS_H);
+    if (useRecordingZoom) {
+      drawEditorScreenWithZoom(ctx, screenVideo, screenFitSelect.value, recordingZoom, recordingPanX, recordingPanY);
+    } else {
+      drawScreen(ctx, screenVideo, 0, 0, CANVAS_W, CANVAS_H);
+    }
   } else if (hasCamera) {
     drawFit(ctx, cameraVideo, 0, 0, CANVAS_W, CANVAS_H);
+  }
+
+  // Draw crosshair reticle when recording and not zoomed (shows where zoom will focus)
+  if (recording && recordingZoom <= 1.0001) {
+    drawCrosshair(ctx, recordingHighlightX, recordingHighlightY);
+  }
+
+  // Draw spotlight highlight during recording
+  if (recording && recordingHighlightActive && (recordingHighlightRect || recordingHighlightDrag)) {
+    const activeRect = recordingHighlightRect || (recordingHighlightDrag ? { x1: recordingHighlightDrag.startX, y1: recordingHighlightDrag.startY, x2: recordingHighlightDrag.currentX, y2: recordingHighlightDrag.currentY } : null);
+    drawRecordingHighlight(ctx, activeRect, recordingHighlightShape);
   }
 
   drawRAF = requestAnimationFrame(drawComposite);
@@ -1949,6 +1989,91 @@ function getSourceWidth(source) {
 
 function getSourceHeight(source) {
   return source.videoHeight || source.naturalHeight || source.height || 0;
+}
+
+function drawCrosshair(targetCtx, x, y) {
+  const radius = 20;
+  const lineLen = 10;
+  targetCtx.save();
+  targetCtx.strokeStyle = 'rgba(251, 191, 36, 0.7)';
+  targetCtx.lineWidth = 1.5;
+
+  // Circle
+  targetCtx.beginPath();
+  targetCtx.arc(x, y, radius, 0, Math.PI * 2);
+  targetCtx.stroke();
+
+  // Cross lines extending beyond the circle
+  targetCtx.beginPath();
+  targetCtx.moveTo(x - radius - lineLen, y);
+  targetCtx.lineTo(x - radius + 4, y);
+  targetCtx.moveTo(x + radius - 4, y);
+  targetCtx.lineTo(x + radius + lineLen, y);
+  targetCtx.moveTo(x, y - radius - lineLen);
+  targetCtx.lineTo(x, y - radius + 4);
+  targetCtx.moveTo(x, y + radius - 4);
+  targetCtx.lineTo(x, y + radius + lineLen);
+  targetCtx.stroke();
+  targetCtx.restore();
+}
+
+function drawRecordingHighlight(targetCtx, rect, shape) {
+  if (!rect) return;
+  const x1 = Math.min(rect.x1, rect.x2);
+  const y1 = Math.min(rect.y1, rect.y2);
+  const x2 = Math.max(rect.x1, rect.x2);
+  const y2 = Math.max(rect.y1, rect.y2);
+  const w = x2 - x1;
+  const h = y2 - y1;
+  if (w < 2 && h < 2) return;
+
+  targetCtx.save();
+
+  // Draw dark overlay everywhere except the highlight region
+  targetCtx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+  // Top strip
+  targetCtx.fillRect(0, 0, CANVAS_W, y1);
+  // Bottom strip
+  targetCtx.fillRect(0, y2, CANVAS_W, CANVAS_H - y2);
+  // Left strip
+  targetCtx.fillRect(0, y1, x1, h);
+  // Right strip
+  targetCtx.fillRect(x2, y1, CANVAS_W - x2, h);
+
+  // Draw border around the highlight region
+  targetCtx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
+  targetCtx.lineWidth = 2;
+  if (shape === 'circle') {
+    const cx = (x1 + x2) / 2;
+    const cy = (y1 + y2) / 2;
+    const rx = w / 2;
+    const ry = h / 2;
+    targetCtx.beginPath();
+    targetCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    targetCtx.stroke();
+  } else {
+    targetCtx.strokeRect(x1, y1, w, h);
+  }
+
+  targetCtx.restore();
+}
+
+function updateRecordingZoomBadge() {
+  const badge = document.getElementById('recordingZoomBadge');
+  if (!badge) return;
+  if (recording && Math.abs(recordingZoom - 1) > 0.001) {
+    badge.textContent = `${recordingZoom.toFixed(2)}x`;
+    badge.classList.remove('hidden');
+  } else {
+    badge.classList.add('hidden');
+  }
+}
+
+function pushRecordingZoomEvent() {
+  recordingZoomEvents.push(
+    createRecordingZoomEvent(recordingStartMs, Date.now(), recordingZoom, recordingPanX, recordingPanY)
+  );
+  updateRecordingZoomBadge();
 }
 
 function drawFit(targetCtx, video, x, y, w, h) {
@@ -2060,12 +2185,13 @@ function toggleRecording() {
   else stopRecording();
 }
 
-function createRecorder(stream, suffix) {
+function createRecorder(stream, suffix, resolution?) {
   const chunks = [];
   let recorderError = null;
   const recorderOptions = getRecorderOptions({
     suffix,
-    hasAudio: typeof stream?.getAudioTracks === 'function' && stream.getAudioTracks().length > 0
+    hasAudio: typeof stream?.getAudioTracks === 'function' && stream.getAudioTracks().length > 0,
+    resolution
   });
   const recorder = new MediaRecorder(stream, recorderOptions);
   console.log(`[Recorder] ${suffix} configured`, {
@@ -2171,16 +2297,31 @@ async function startRecording() {
   scribeLastFailureReason = null;
   scribeManualClose = false;
 
+  // Reset recording zoom state
+  recordingZoom = 1;
+  recordingPanX = 0;
+  recordingPanY = 0;
+  recordingZoomEvents = [];
+  recordingHighlightActive = false;
+  recordingHighlightRect = null;
+  recordingHighlightDrag = null;
+  recordingHighlightX = CANVAS_W / 2;
+  recordingHighlightY = CANVAS_H / 2;
+  recordingStartMs = Date.now();
+  updateRecordingZoomBadge();
+
   // Individual screen (with audio)
   if (screenStream) {
     const screenOnly = createScreenRecordingStream(screenStream, audioStream);
     if (screenOnly) {
       const [screenTrack] = screenOnly.getVideoTracks();
-      console.log(
-        '[Recorder] screen recording track settings:',
-        screenTrack?.getSettings?.() || {}
-      );
-      recorders.push(createRecorder(screenOnly, 'screen'));
+      const screenSettings = screenTrack?.getSettings?.() || {};
+      console.log('[Recorder] screen recording track settings:', screenSettings);
+      const screenRes =
+        screenSettings.width && screenSettings.height
+          ? { width: screenSettings.width, height: screenSettings.height }
+          : undefined;
+      recorders.push(createRecorder(screenOnly, 'screen', screenRes));
     }
   }
 
@@ -2189,11 +2330,13 @@ async function startRecording() {
     const cameraOnly = createCameraRecordingStream(cameraStream);
     if (cameraOnly) {
       const [cameraTrack] = cameraOnly.getVideoTracks();
-      console.log(
-        '[Recorder] camera recording track settings:',
-        cameraTrack?.getSettings?.() || {}
-      );
-      recorders.push(createRecorder(cameraOnly, 'camera'));
+      const cameraSettings = cameraTrack?.getSettings?.() || {};
+      console.log('[Recorder] camera recording track settings:', cameraSettings);
+      const cameraRes =
+        cameraSettings.width && cameraSettings.height
+          ? { width: cameraSettings.width, height: cameraSettings.height }
+          : undefined;
+      recorders.push(createRecorder(cameraOnly, 'camera', cameraRes));
     }
   }
 
@@ -2235,6 +2378,10 @@ async function startRecording() {
 
   startTime = Date.now();
   timerInterval = setInterval(updateTimer, 200);
+
+  // Show recording zoom hints
+  const zoomControls = document.getElementById('recordingZoomControls');
+  if (zoomControls) zoomControls.classList.remove('hidden');
 
   // Show transcript panel and clear previous content
   transcriptPanel.classList.remove('hidden');
@@ -2873,9 +3020,13 @@ async function stopRecording() {
   audioSelect.disabled = false;
   timerEl.textContent = '00:00';
 
-  // Hide transcript panel
+  // Hide transcript panel and recording zoom hints
   transcriptPanel.classList.add('hidden');
   setTranscriptStatus('', 'neutral');
+  const zoomControlsStop = document.getElementById('recordingZoomControls');
+  if (zoomControlsStop) zoomControlsStop.classList.add('hidden');
+  const zoomBadgeStop = document.getElementById('recordingZoomBadge');
+  if (zoomBadgeStop) zoomBadgeStop.classList.add('hidden');
 
   // Enter editor if we have at least a screen recording
   if (results.screen?.path) {
@@ -2947,6 +3098,36 @@ async function stopRecording() {
         projectSession
       });
       if (!appendResult || !matchesActiveProjectSession(projectSession)) return;
+
+      // Apply recording zoom to section anchor keyframes so zoom carries to export
+      if (recordingZoomEvents.length > 0 && editorState) {
+        const collapsed = collapseZoomEvents(recordingZoomEvents);
+        // Apply zoom to section anchors based on source time range
+        for (const section of editorState.sections) {
+          const eventsInSection = collapsed.filter(
+            (e) => e.timestamp >= section.sourceStart && e.timestamp < section.sourceEnd
+          );
+          if (eventsInSection.length > 0) {
+            const lastEvent = eventsInSection[eventsInSection.length - 1];
+            const anchor = editorState.keyframes.find((kf) => kf.sectionId === section.id);
+            if (anchor) {
+              anchor.backgroundZoom = clampSectionZoom(lastEvent.backgroundZoom);
+              anchor.backgroundPanX = clampSectionPan(lastEvent.backgroundPanX);
+              anchor.backgroundPanY = clampSectionPan(lastEvent.backgroundPanY);
+            }
+          }
+        }
+        // Also add mid-section zoom transitions as manual keyframes
+        const remapped = remapZoomEventsToTimelineTime(collapsed, editorState.sections);
+        if (remapped.length > 0) {
+          const defaultPipX = CANVAS_W - PIP_SIZE - PIP_MARGIN;
+          const defaultPipY = CANVAS_H - PIP_SIZE - PIP_MARGIN;
+          const zoomKeyframes = zoomEventsToKeyframes(remapped, defaultPipX, defaultPipY);
+          editorState.keyframes = [...editorState.keyframes, ...zoomKeyframes].sort(
+            (a, b) => a.time - b.time
+          );
+        }
+      }
 
       if (activeProject && appendResult) {
         const take = activeProject.takes.find((t) => t.id === takeId);
@@ -4220,6 +4401,150 @@ function updateSegmentBadge() {
   }
 }
 
+// Recording: canvas mouse handlers for crosshair, zoom-click, and highlight-drag
+function canvasToCanvasCoords(e) {
+  const r = canvas.getBoundingClientRect();
+  return {
+    x: ((e.clientX - r.left) / r.width) * CANVAS_W,
+    y: ((e.clientY - r.top) / r.height) * CANVAS_H
+  };
+}
+
+canvas.addEventListener('mousedown', (e) => {
+  if (!recording) return;
+  // Highlight drag mode: start drawing a rectangle
+  if (recordingHighlightActive) {
+    const { x, y } = canvasToCanvasCoords(e);
+    recordingHighlightDrag = { startX: x, startY: y, currentX: x, currentY: y };
+    recordingHighlightRect = null; // clear previous rect while dragging
+    e.preventDefault();
+  }
+});
+
+canvas.addEventListener('mousemove', (e) => {
+  if (!recording) return;
+  const { x, y } = canvasToCanvasCoords(e);
+  // Update crosshair position (used when not in highlight mode)
+  recordingHighlightX = x;
+  recordingHighlightY = y;
+  // Update drag rectangle
+  if (recordingHighlightDrag) {
+    recordingHighlightDrag.currentX = x;
+    recordingHighlightDrag.currentY = y;
+  }
+});
+
+canvas.addEventListener('mouseup', (e) => {
+  if (!recording) return;
+  if (recordingHighlightDrag) {
+    const { x, y } = canvasToCanvasCoords(e);
+    const dx = Math.abs(x - recordingHighlightDrag.startX);
+    const dy = Math.abs(y - recordingHighlightDrag.startY);
+    if (dx > 5 || dy > 5) {
+      // Commit the rectangle
+      recordingHighlightRect = {
+        x1: recordingHighlightDrag.startX,
+        y1: recordingHighlightDrag.startY,
+        x2: x,
+        y2: y
+      };
+    }
+    recordingHighlightDrag = null;
+    return;
+  }
+});
+
+// Recording zoom: click to zoom (only when highlight is NOT active)
+canvas.addEventListener('click', (e) => {
+  if (!recording || recordingHighlightActive) return;
+  const r = canvas.getBoundingClientRect();
+  const focusX = (e.clientX - r.left) / r.width;
+  const focusY = (e.clientY - r.top) / r.height;
+  const zoomLevelSelect = document.getElementById('zoomLevelSelect');
+  const targetZoom = zoomLevelSelect ? clampSectionZoom(parseFloat(zoomLevelSelect.value)) : 2;
+
+  if (recordingZoom <= 1.0001) {
+    recordingZoom = targetZoom;
+  }
+  recordingPanX = focusToPanCoord(recordingZoom, focusX);
+  recordingPanY = focusToPanCoord(recordingZoom, focusY);
+  pushRecordingZoomEvent();
+});
+
+// Recording zoom overlay button handlers
+const zoomInBtn = document.getElementById('zoomInBtn');
+const zoomResetBtn = document.getElementById('zoomResetBtn');
+const highlightToggleBtn = document.getElementById('highlightToggleBtn');
+const zoomLevelSelectEl = document.getElementById('zoomLevelSelect');
+
+if (zoomInBtn) {
+  zoomInBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!recording) return;
+    const targetZoom = zoomLevelSelectEl ? clampSectionZoom(parseFloat(zoomLevelSelectEl.value)) : 2;
+    recordingZoom = targetZoom;
+    const focusX = recordingHighlightX / CANVAS_W;
+    const focusY = recordingHighlightY / CANVAS_H;
+    recordingPanX = focusToPanCoord(recordingZoom, focusX);
+    recordingPanY = focusToPanCoord(recordingZoom, focusY);
+    pushRecordingZoomEvent();
+  });
+}
+
+if (zoomResetBtn) {
+  zoomResetBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!recording) return;
+    recordingZoom = 1;
+    recordingPanX = 0;
+    recordingPanY = 0;
+    pushRecordingZoomEvent();
+  });
+}
+
+const highlightShapeSelectEl = document.getElementById('highlightShapeSelect');
+const highlightClearBtn = document.getElementById('highlightClearBtn');
+
+function updateHighlightControlsVisibility() {
+  if (highlightShapeSelectEl) highlightShapeSelectEl.classList.toggle('hidden', !recordingHighlightActive);
+  if (highlightClearBtn) highlightClearBtn.classList.toggle('hidden', !recordingHighlightActive);
+}
+
+if (highlightToggleBtn) {
+  highlightToggleBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!recording) return;
+    recordingHighlightActive = !recordingHighlightActive;
+    highlightToggleBtn.classList.toggle('bg-amber-600', recordingHighlightActive);
+    highlightToggleBtn.classList.toggle('hover:bg-amber-500', recordingHighlightActive);
+    highlightToggleBtn.classList.toggle('bg-neutral-700', !recordingHighlightActive);
+    highlightToggleBtn.classList.toggle('hover:bg-neutral-600', !recordingHighlightActive);
+    updateHighlightControlsVisibility();
+  });
+}
+
+if (highlightShapeSelectEl) {
+  highlightShapeSelectEl.addEventListener('change', () => {
+    recordingHighlightShape = highlightShapeSelectEl.value;
+  });
+}
+
+if (highlightClearBtn) {
+  highlightClearBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    recordingHighlightRect = null;
+    recordingHighlightDrag = null;
+  });
+}
+
+if (zoomLevelSelectEl) {
+  zoomLevelSelectEl.addEventListener('change', () => {
+    if (!recording || recordingZoom <= 1.0001) return;
+    recordingZoom = clampSectionZoom(parseFloat(zoomLevelSelectEl.value));
+    pushRecordingZoomEvent();
+  });
+}
+
 document.addEventListener('keydown', (e) => {
   // Backspace during recording: toggle delete on selected segment, or remove last non-deleted
   if (recording && e.code === 'Backspace') {
@@ -4265,6 +4590,29 @@ document.addEventListener('keydown', (e) => {
   if (recording && e.code === 'Escape') {
     selectSegment(-1);
     return;
+  }
+
+  // Recording zoom/highlight keyboard controls
+  if (recording && e.target.tagName !== 'SELECT' && e.target.tagName !== 'INPUT') {
+    if (e.key === 'r' || e.key === 'R') {
+      recordingZoom = 1;
+      recordingPanX = 0;
+      recordingPanY = 0;
+      pushRecordingZoomEvent();
+      return;
+    }
+    if (e.key === 'h' || e.key === 'H') {
+      recordingHighlightActive = !recordingHighlightActive;
+      const htBtn = document.getElementById('highlightToggleBtn');
+      if (htBtn) {
+        htBtn.classList.toggle('bg-amber-600', recordingHighlightActive);
+        htBtn.classList.toggle('hover:bg-amber-500', recordingHighlightActive);
+        htBtn.classList.toggle('bg-neutral-700', !recordingHighlightActive);
+        htBtn.classList.toggle('hover:bg-neutral-600', !recordingHighlightActive);
+      }
+      updateHighlightControlsVisibility();
+      return;
+    }
   }
 
   if (!editorState || editorState.rendering || activeWorkspaceView !== 'timeline') return;

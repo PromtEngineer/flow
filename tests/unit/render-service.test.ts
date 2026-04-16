@@ -395,6 +395,48 @@ describe('main/services/render-service', () => {
     expect(argString).toContain("overlay=x='1971':y='851'");
   });
 
+  test('renderComposite exports at full 4K when using 4k preset', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'video-render-4k-preset-'));
+    const outputDir = path.join(tmpDir, 'out');
+    const screenPath = path.join(tmpDir, 'screen.webm');
+    const cameraPath = path.join(tmpDir, 'camera.webm');
+    fs.writeFileSync(screenPath, 'screen', 'utf8');
+    fs.writeFileSync(cameraPath, 'camera', 'utf8');
+
+    const execCalls: { bin: string; args: string[] }[] = [];
+    await renderComposite(
+      {
+        outputFolder: outputDir,
+        takes: [{ id: 'take-1', screenPath, cameraPath }],
+        sections: [{ takeId: 'take-1', sourceStart: 0, sourceEnd: 1.0 }],
+        keyframes: [
+          { time: 0, pipX: 1478, pipY: 638, pipVisible: true, cameraFullscreen: false }
+        ] as Keyframe[],
+        pipSize: 422,
+        sourceWidth: 3840,
+        sourceHeight: 2160,
+        screenFitMode: 'fill',
+        exportVideoPreset: '4k'
+      },
+      {
+        ffmpegPath: '/usr/bin/ffmpeg',
+        now: () => 459,
+        probeVideoFpsWithFfmpeg: async () => 30,
+        runFfmpeg: createRunFfmpegStub(({ ffmpegPath, args }) => {
+          execCalls.push({ bin: ffmpegPath, args });
+        })
+      }
+    );
+
+    const argString = execCalls[0].args.join(' ');
+    expect(argString).toContain(
+      'scale=3840:2160:flags=lanczos:force_original_aspect_ratio=increase,crop=3840:2160[screen]'
+    );
+    expect(execCalls[0].args).toEqual(
+      expect.arrayContaining(['-crf', '10', '-preset', 'slow', '-b:a', '192k'])
+    );
+  });
+
   test('renderComposite keeps minimum 1080p export for smaller sources', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'video-render-min-1080p-'));
     const outputDir = path.join(tmpDir, 'out');

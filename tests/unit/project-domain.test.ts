@@ -129,9 +129,10 @@ describe('shared/domain/project', () => {
     expect(createDefaultProject('Demo').settings.exportAudioPreset).toBe('compressed');
   });
 
-  test('normalizeExportVideoPreset preserves fast and falls back to quality', () => {
+  test('normalizeExportVideoPreset preserves fast, 4k and falls back to quality', () => {
     expect(normalizeExportVideoPreset('fast')).toBe('fast');
     expect(normalizeExportVideoPreset('quality')).toBe('quality');
+    expect(normalizeExportVideoPreset('4k')).toBe('4k');
     expect(normalizeExportVideoPreset('turbo')).toBe('quality');
     expect(createDefaultProject('Demo').settings.exportVideoPreset).toBe('quality');
   });
